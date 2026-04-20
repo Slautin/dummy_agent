@@ -15,9 +15,14 @@ dependencies = []
 openai = ["openai>=1.0.0"]
 anthropic = ["anthropic>=0.30.0"]
 huggingface = ["huggingface_hub>=0.24.0"]
+gemini = ["google-genai>=1.0.0"]
 mcp = ["mcp>=1.0.0"]
 spm = ["SciFiReaders>=0.12.4", "mcp>=1.0.0"]
+image = ["scikit-image>=0.22.0"]
 dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+spm-processing-mcp = "dummy_agent.spm_processing_mcp:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

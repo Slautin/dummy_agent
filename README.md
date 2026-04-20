@@ -45,8 +45,63 @@ Provider SDKs are optional:
 pip install -e ".[openai]"
 pip install -e ".[anthropic]"
 pip install -e ".[huggingface]"
+pip install -e ".[gemini]"
 pip install -e ".[mcp]"
 ```
+
+Local credentials are loaded from `.env`, which is ignored by git. For Gemini:
+
+```bash
+cp .env.example .env
+```
+
+Then edit `.env`:
+
+```text
+AGENT_LLM_PROVIDER=gemini
+AGENT_LLM_MODEL=gemini-2.5-flash
+GEMINI_API_KEY=your-key
+```
+
+The loader also accepts `GOOGLE_API_KEY` if that is the name you already use.
+
+For ChatGPT / OpenAI:
+
+```text
+AGENT_LLM_PROVIDER=openai
+AGENT_LLM_MODEL=gpt-4o-mini
+OPENAI_API_KEY=your-key
+```
+
+The OpenAI adapter requests structured output with Chat Completions `response_format={"type": "json_schema", ...}` when the SPM planner asks for a JSON schema.
+
+For local Llama-style models through Ollama, install Ollama separately, then pull a model:
+
+```bash
+ollama pull llama3.1:8b
+```
+
+Use this `.env` configuration:
+
+```text
+AGENT_LLM_PROVIDER=ollama
+AGENT_LLM_MODEL=llama3.1:8b
+AGENT_LLM_BASE_URL=http://localhost:11434
+AGENT_LLM_CONTEXT=8192
+```
+
+This route does not need an API key. It is free in the sense that you run the model locally, but it still uses your machine's CPU/GPU and memory. Larger Llama models need substantially more RAM/VRAM.
+
+For Llama through Hugging Face Hub / Inference Providers:
+
+```text
+AGENT_LLM_PROVIDER=llama_hf
+AGENT_LLM_MODEL=meta-llama/Meta-Llama-3.1-8B-Instruct
+HUGGINGFACEHUB_API_TOKEN=your-token
+HUGGINGFACE_PROVIDER=together
+```
+
+The Hugging Face adapter uses chat completions and requests structured output with `response_format={"type": "json_schema", ...}` when the planner asks for a JSON schema. Structured-output support depends on the selected Hugging Face inference provider and model; providers that do not support it may reject the request.
 
 ## Run The Example
 
@@ -126,6 +181,79 @@ notebooks/spm_mcp_analysis_template.ipynb
 ```
 
 It includes cells to launch/call a SciFiReaders MCP server over stdio, discover available tools, import an SPM file through the selected MCP tool, normalize the returned payload, and run the prototype boundary analysis.
+
+For the full current import-and-processing workflow, use:
+
+```text
+notebooks/spm_mcp_processing_workflow.ipynb
+```
+
+It imports through SciFiReaders MCP, converts the payload to a multichannel `SPMImage`, sends that shared JSON object to a separate SPM Processing MCP server, measures candidate components, compares supporting channels, visualizes an overlay, and saves JSON artifacts that can be passed to another agent.
+
+For the agentic version, where the workflow is selected from the user prompt instead of hardcoded in notebook cells, use:
+
+```text
+notebooks/spm_agentic_analysis_workflow.ipynb
+```
+
+That notebook imports through SciFiReaders MCP, passes `SPMImage` JSON plus a query to `SPMAnalysisAgent`, and lets the agent choose processing tools through the SPM Processing MCP server. User feedback can be recorded into `.agent_memory/spm_agentic_notebook/` and recalled on later runs.
+
+By default the notebook uses the deterministic fallback planner. To use a real LLM planner, configure `.env` and set:
+
+```python
+USE_REAL_LLM = True
+```
+
+Then `SPMAnalysisAgent` receives `llm=create_llm_from_env()` and asks the provider to return a JSON `SPMAnalysisPlan`. If the LLM response is invalid, the agent falls back to the deterministic planner.
+
+For Gemini, the planner uses structured output with a JSON schema, so the response is constrained to the `SPMAnalysisPlan` shape before local validation and repair. The notebook disables fallback by default in the real Gemini workflow, so it will not silently run the deterministic planner.
+
+The processing server can be launched with:
+
+```bash
+spm-processing-mcp
+```
+
+During notebook development it is also launched directly through the active Python interpreter:
+
+```bash
+python -c "from dummy_agent.spm_processing_mcp import main; main()"
+```
+
+For a minimal SPM segmentation-agent prototype:
+
+```bash
+python examples/spm_segmentation_agent_workflow.py
+```
+
+The segmentation layer is intentionally small and composable:
+
+- `inspect_spm_channels`: summarize channels, units, value ranges, metadata keys, and original metadata keys
+- `normalize_spm_channel`: normalize a selected channel with min-max, robust percentile, z-score, zero-center, or absolute value
+- `filter_spm_image`: apply median/mean/gaussian filtering, line correction, or simple plane subtraction
+- `compute_spm_edges`: compute gradient, laplace, dependency-free `canny_simple`, or optional real `canny_skimage`
+- `segment_spm_regions`: threshold edge/processed images and clean small components
+- `morphology_spm_mask`: refine masks with dilate, erode, open, close, fill holes, remove small objects, or skeletonize
+- `measure_spm_components`: measure area, centroid, bbox, orientation, eccentricity, and per-channel means
+- `compare_spm_channels`: compare signal inside and outside a mask across channels
+
+Each tool returns JSON-serializable payloads with operation history. That history is the knowledge trail the agent can carry between tool calls and later summarize in its final answer.
+
+The agentic SPM layer is split into small pieces:
+
+- `SPMAnalysisAgent`: plans from the prompt, channel summary, and memory; executes and summarizes the result
+- `SPMWorkflowExecutor`: resolves dataflow between tool calls and records artifacts
+- `MCPStdioToolClient`: calls the separate SPM Processing MCP server
+- `SPMAnalysisMemory`: stores prior runs, compact lessons, and user feedback
+- `SPMAnalysisPlan`: serializable workflow with tool names, arguments, and reasons
+
+Real Canny edge detection is optional:
+
+```bash
+pip install -e ".[image]"
+```
+
+Without that extra, use `canny_simple` or the gradient/laplace methods. If the agent requests `canny_skimage` without `scikit-image`, the tool raises a clear install error instead of silently switching algorithms.
 
 The example also writes memory and performance records into `.agent_memory/`:
 

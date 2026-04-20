@@ -47,11 +47,11 @@ def read_spm_via_scifireaders_mcp(
 
 
 def spm_image_from_scifireaders_payload(payload: Any, *, source: str, channel: str | None = None) -> SPMImage:
-    payload = _decode_payload(payload)
+    payload = _normalize_scifireaders_payload(payload)
     if not isinstance(payload, dict):
         raise TypeError(f"SciFiReaders MCP payload must be a dictionary, got {type(payload)!r}")
 
-    datasets = payload.get("datasets")
+    datasets = _find_datasets(payload)
     if not datasets:
         output_path = payload.get("output_file_path")
         if output_path:
@@ -59,7 +59,10 @@ def spm_image_from_scifireaders_payload(payload: Any, *, source: str, channel: s
                 "SciFiReaders MCP returned only an output file path. "
                 "Use return_mode='data' or return_mode='both' for inline analysis."
             )
-        raise ValueError("SciFiReaders MCP payload does not contain datasets.")
+        raise ValueError(
+            "SciFiReaders MCP payload does not contain datasets. "
+            f"Payload shape: {describe_scifireaders_payload(payload)}"
+        )
 
     channels = _channels_from_datasets(datasets)
     if not channels:
@@ -87,6 +90,13 @@ def spm_image_from_scifireaders_payload(payload: Any, *, source: str, channel: s
         metadata=metadata,
         original_metadata=original_metadata,
     )
+
+
+def describe_scifireaders_payload(payload: Any, *, max_depth: int = 3) -> str:
+    """Return a compact description of a SciFiReaders MCP payload shape."""
+
+    payload = _decode_payload(payload)
+    return _shape(payload, max_depth=max_depth)
 
 
 def _channels_from_datasets(datasets: Any) -> dict[str, SPMChannel]:
@@ -167,6 +177,10 @@ async def _call_mcp_tool(config: SciFiReadersMCPConfig, tool_args: dict[str, Any
 
 
 def _extract_mcp_payload(result: Any) -> Any:
+    structured = getattr(result, "structuredContent", None) or getattr(result, "structured_content", None)
+    if structured is not None:
+        return _normalize_scifireaders_payload(structured)
+
     content = getattr(result, "content", result)
     if isinstance(content, list):
         text_parts: list[str] = []
@@ -178,7 +192,59 @@ def _extract_mcp_payload(result: Any) -> Any:
             else:
                 text_parts.append(str(item))
         content = "\n".join(text_parts)
-    return _decode_payload(content)
+    return _normalize_scifireaders_payload(content)
+
+
+def _normalize_scifireaders_payload(payload: Any) -> Any:
+    payload = _decode_payload(payload)
+    for _ in range(8):
+        if isinstance(payload, str):
+            decoded = _decode_payload(payload)
+            if decoded is payload:
+                return payload
+            payload = decoded
+            continue
+        if isinstance(payload, dict):
+            if "error" in payload:
+                raise ValueError(f"SciFiReaders MCP returned an error: {payload['error']}")
+            if "datasets" in payload or "output_file_path" in payload:
+                return payload
+            wrapped = _single_payload_value(payload)
+            if wrapped is not None:
+                payload = wrapped
+                continue
+        return payload
+    return payload
+
+
+def _single_payload_value(payload: dict[str, Any]) -> Any | None:
+    wrapper_keys = (
+        "result",
+        "data",
+        "payload",
+        "response",
+        "content",
+        "text",
+        "structuredContent",
+        "structured_content",
+    )
+    for key in wrapper_keys:
+        if key in payload:
+            return payload[key]
+    return None
+
+
+def _find_datasets(payload: dict[str, Any]) -> Any:
+    if "datasets" in payload:
+        return payload["datasets"]
+    if "dataset" in payload:
+        return payload["dataset"]
+    for key in ("data", "result", "payload"):
+        value = payload.get(key)
+        value = _decode_payload(value)
+        if isinstance(value, dict) and ("datasets" in value or "dataset" in value):
+            return value.get("datasets", value.get("dataset"))
+    return None
 
 
 def _decode_payload(payload: Any) -> Any:
@@ -188,6 +254,22 @@ def _decode_payload(payload: Any) -> Any:
         except json.JSONDecodeError:
             return payload
     return payload
+
+
+def _shape(value: Any, *, max_depth: int, depth: int = 0) -> str:
+    if depth >= max_depth:
+        return type(value).__name__
+    if isinstance(value, dict):
+        parts = []
+        for key, item in list(value.items())[:10]:
+            parts.append(f"{key}: {_shape(item, max_depth=max_depth, depth=depth + 1)}")
+        suffix = ", ..." if len(value) > 10 else ""
+        return "{" + ", ".join(parts) + suffix + "}"
+    if isinstance(value, list):
+        if not value:
+            return "list[0]"
+        return f"list[{len(value)}]({_shape(value[0], max_depth=max_depth, depth=depth + 1)})"
+    return type(value).__name__
 
 
 def _select_dataset(datasets: Any, channel: str | None) -> tuple[str, dict[str, Any]]:

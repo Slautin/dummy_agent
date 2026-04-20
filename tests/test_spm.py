@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dummy_agent.scifireaders_mcp import (
     SciFiReadersMCPConfig,
+    describe_scifireaders_payload,
     read_spm_via_scifireaders_mcp,
     spm_image_from_scifireaders_payload,
 )
@@ -55,6 +56,22 @@ def test_scifireaders_mcp_payload_to_spm_image() -> None:
     assert image.metadata["selected_reader"]["name"] == "IgorIBWReader"
     assert image.original_metadata["Height"]["scan_size"] == "1 um"
     assert image.get_channel("amplitude").units == "V"
+
+
+def test_scifireaders_mcp_payload_can_be_wrapped_by_mcp_client() -> None:
+    wrapped = {"result": {"payload": _fake_scifireaders_payload()}}
+
+    image = spm_image_from_scifireaders_payload(wrapped, source="sample.ibw", channel="height")
+
+    assert image.channel_names == ["Height", "Amplitude"]
+    assert image.channel == "Height"
+
+
+def test_scifireaders_mcp_payload_shape_is_descriptive() -> None:
+    description = describe_scifireaders_payload({"result": {"dataset_count": 0}})
+
+    assert "result" in description
+    assert "dataset_count" in description
 
 
 def test_scifireaders_mcp_import_tool_uses_real_schema() -> None:
