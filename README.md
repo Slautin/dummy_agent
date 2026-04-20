@@ -10,6 +10,7 @@ A minimal Python project for a provider-agnostic LLM agent with:
 - Prompt separation for system, tool policy, and domain prompts
 - JSONL-backed performance logging and memory
 - A simple segmentation workflow example
+- A simple two-agent SPM image import and analysis workflow
 
 ## Layout
 
@@ -19,6 +20,7 @@ dummy_agent/
   tools/             BaseTool, registry, MCP wrapper
   prompts/           Prompt sections and builder
   memory.py          Run logs, tool timing, lessons, and recall
+  spm.py             Minimal SPM image loading and boundary segmentation
   config.py          Local .env and environment-driven provider setup
   redaction.py       Log-safe redaction for keys, tokens, and secrets
   agent.py           UniversalAgent loop
@@ -53,6 +55,77 @@ python examples/segmentation_workflow.py
 ```
 
 The example uses a local fake LLM so it runs without credentials. Real adapters can be passed into `UniversalAgent` with the same interface.
+
+For a two-agent SPM prototype:
+
+```bash
+python examples/two_agent_spm_workflow.py
+```
+
+This creates a synthetic numeric SPM grid, then runs:
+
+1. an import agent using `SPMImportTool`
+2. an analysis agent using `SPMAnalysisTool`
+
+The import tool supports CSV/TXT numeric grids locally. It also includes a SciFiReaders MCP-backed import path for instrument formats when the optional `spm` extra is installed:
+
+```bash
+pip install -e ".[spm]"
+```
+
+SciFiReaders is a pycroscopy package for extracting scientific files into `sidpy.Dataset` objects. Its documented SPM readers include Asylum Research `ARhdf5` / `ibw`, Omicron `asc`, and Nanonis `dat` formats. MCP-specific wiring is isolated in `dummy_agent.scifireaders_mcp`, while local CSV/TXT fallback remains in `dummy_agent.spm.load_spm_image()`.
+
+The SciFiReaders MCP server source exposes these tools:
+
+- `list_readers`: list registered SciFiReaders reader classes
+- `read_file`: read a scientific file with the selected reader
+- `read_scifireaders_file`: alias for `read_file`
+
+The read tools accept:
+
+```python
+{
+    "file_path": "/path/to/file.ibw",
+    "return_mode": "data",  # "file", "data", or "both"
+}
+```
+
+For agent use, `SciFiReadersMCPImportTool` wraps this MCP call and exposes it to the LLM as `import_spm_image`. Use `return_mode="data"` or `"both"` when you want inline image analysis; `return_mode="file"` only writes a NeXus-compatible `.nxs.h5` file.
+
+Imported SPM data is normalized into a multichannel `SPMImage`. Each acquired dataset becomes an `SPMChannel` with its own:
+
+- numeric data
+- units
+- quantity/title
+- dimensions
+- metadata
+- `original_metadata`
+
+The selected channel, such as `height`, is only the primary view. The object still carries all available channels, so the analysis agent can compare height, amplitude, phase, or other acquired signals when choosing a robust workflow.
+
+Channel lookup is strict. If an agent requests a missing channel, `SPMImage.get_channel(...)` raises `ChannelNotFoundError` with the available channel names instead of silently falling back to another channel. This prevents a workflow from accidentally analyzing height data when it asked for phase, amplitude, or another signal.
+
+Launch the MCP server with the installed console script:
+
+```bash
+scifireaders-mcp
+```
+
+or, from this project's virtual environment:
+
+```bash
+.venv/bin/scifireaders-mcp
+```
+
+Do not use `python -m SciFiReaders.mcp.scifireaders_mcp` as the notebook command. The SciFiReaders source defines `main()`, but the module does not call it when executed with `-m`, so the subprocess exits and the MCP client reports a connection error.
+
+There is also a notebook template for a more realistic MCP workflow:
+
+```text
+notebooks/spm_mcp_analysis_template.ipynb
+```
+
+It includes cells to launch/call a SciFiReaders MCP server over stdio, discover available tools, import an SPM file through the selected MCP tool, normalize the returned payload, and run the prototype boundary analysis.
 
 The example also writes memory and performance records into `.agent_memory/`:
 
